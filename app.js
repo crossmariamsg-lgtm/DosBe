@@ -61,7 +61,7 @@ const views = {resumen, pedidos, stock, clientes, cuentas, comisiones, ajustes, 
 let view = 'resumen', renderQ = null;
 function route(){ if(!PROFILE) return; const h = location.hash.slice(1); view = views[h] && allowed(h) ? h : (isAdmin() ? 'resumen' : 'pedidos'); document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#'+view)); views[view](true); }
 function rerender(){ if(renderQ || !PROFILE) return; renderQ = requestAnimationFrame(() => { renderQ = null; views[view](false); }); }
-const allowed = v => isAdmin() || !['resumen','cuentas'].includes(v) ? (v!=='usuarios' || me().owner) : false;
+const allowed = v => isAdmin() ? (v!=='usuarios' || me().owner) : ['pedidos','stock','clientes'].includes(v);
 addEventListener('hashchange', route);
 
 
@@ -554,7 +554,8 @@ async function start(ses){
   const p = await DB.profile(ses.user.id);
   if(!p || !p.active){ await DB.signOut(); return showLogin(p ? 'Tu usuario está desactivado.' : 'Tu cuenta todavía no tiene permisos asignados. Pedíselos a la dueña.'); }
   PROFILE = p;
-  $('#who').innerHTML = `<span>${esc(p.name)} · ${esc(ROLE_NAMES[p.role])}</span> <button class="s" id="lo" style="background:#222;color:#fff;border-color:#444">Salir</button>`;
+  $('#who').innerHTML = `<span>${esc(p.name)} · ${esc(ROLE_NAMES[p.role])}</span> <button class="s" id="cpw" style="background:#222;color:#fff;border-color:#444">Contraseña</button> <button class="s" id="lo" style="background:#222;color:#fff;border-color:#444">Salir</button>`;
+  $('#cpw').onclick = changeMyPassword;
   $('#lo').onclick = async () => { await DB.signOut(); location.hash = ''; showLogin(); };
   document.querySelectorAll('#nav a').forEach(a => a.style.display = allowed(a.getAttribute('href').slice(1)) ? '' : 'none');
   $('#nav').style.display = '';
