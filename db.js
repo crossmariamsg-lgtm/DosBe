@@ -34,6 +34,16 @@ window.DB = (() => {
       if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch (_) {} throw new Error(m); }
       return data;
     },
+    async select(table, cols, opt = {}) {
+      let q = sb.from(table).select(cols || '*');
+      for (const [k, v] of Object.entries(opt.eq || {})) q = q.eq(k, v);
+      if (opt.in) q = q.in(opt.in[0], opt.in[1]);
+      if (opt.gte) q = q.gte(opt.gte[0], opt.gte[1]);
+      if (opt.order) q = q.order(opt.order[0], { ascending: !!opt.order[1] });
+      if (opt.limit) q = q.limit(opt.limit);
+      const { data, error } = await q; if (error) throw new Error(clean(error.message)); return data;
+    },
+    async updateRow(table, id, patch) { const { error } = await sb.from(table).update(patch).eq('id', id); if (error) throw new Error(clean(error.message)); },
     subscribe(cols, cb) {
       const ch = sb.channel('dosbe-cambios');
       cols.forEach(c => ch.on('postgres_changes', { event: '*', schema: 'public', table: tbl(c) }, p => cb(c, p.eventType, p.new, p.old)));

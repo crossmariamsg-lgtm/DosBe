@@ -1,6 +1,6 @@
 {
 // ===== Estado y utilidades =====
-const APP_VERSION = '202612192302';
+const APP_VERSION = '202612201128';
 const COLS = ['products','clients','orders','entries','payments','adjustments','commissionPayments','meta'];
 const S = {}; COLS.forEach(c => S[c] = {}); let SUMMARY = {};
 const loaded = new Set();
@@ -58,11 +58,11 @@ function commissionOf(o){ const c = o.commissionSnapshot; if(!c || o.status !== 
 function commissionPaidByOrder(){ const m = {}; Object.values(S.commissionPayments).forEach(p => (p.allocations||[]).forEach(a => m[a.orderId] = (m[a.orderId]||0) + a.amount)); return m; }
 
 // ===== Navegación y render =====
-const views = {resumen, pedidos, stock, clientes, cuentas, comisiones, ajustes, usuarios};
+const views = {resumen, pedidos, stock, clientes, cuentas, comisiones, ajustes, usuarios, oficina};
 let view = 'resumen', renderQ = null;
 function route(){ if(!PROFILE) return; const h = location.hash.slice(1); view = views[h] && allowed(h) ? h : (isAdmin() ? 'resumen' : 'pedidos'); document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#'+view)); views[view](true); }
 function rerender(){ if(renderQ || !PROFILE) return; renderQ = requestAnimationFrame(() => { renderQ = null; views[view](false); }); }
-const allowed = v => isAdmin() ? (v!=='usuarios' || me().owner) : ['pedidos','stock','clientes'].includes(v);
+const allowed = v => isAdmin() ? (!['usuarios','oficina'].includes(v) || me().owner) : ['pedidos','stock','clientes'].includes(v);
 addEventListener('hashchange', route);
 
 
@@ -180,6 +180,7 @@ function confirmOrder(id){
   const o = S.orders[id]; const c = S.clients[o.client];
   const a = account(o.client);
   const rows = o.lines.map(l => { const p = S.products[l.product]; return {...l, stock:p?p.stock:0, deliver:Math.max(0,Math.min(l.qty, p?p.stock:0)), dt:'percent', dv:''}; });
+  const promos = me().owner ? OF.approved.filter(p => (p.data.descuento.clientes||[]).includes(o.client)) : []; let usedPromo = null;
   const blockers = [];
   if(a.blocked) blockers.push(`Cliente bloqueado: tiene ${a.unpaid.length} remitos confirmados sin saldar.`);
   if(!c?.sellerId && !o.sellerId) blockers.push('El cliente no tiene vendedor habitual asignado.');
@@ -188,6 +189,7 @@ function confirmOrder(id){
    <p class="mut">Ajustá lo que se entrega. Lo que falta queda como faltante sin cargo. Descuento por línea: % o monto total de la línea.</p>
    <div class="scroll"><table><thead><tr><th>Artículo</th><th class="n">Pedido</th><th class="n">Stock</th><th class="n">Entrega</th><th>Descuento</th><th class="n">Subtotal</th></tr></thead><tbody id="cr"></tbody></table></div>
    <div class="grid" style="margin-top:12px"><label>Descuento general<span class="row"><select id="gt" style="width:auto"><option value="percent">%</option><option value="fixed">$</option></select><input id="gv" type="number" min="0" step="any" style="flex:1"></span></label><label>Motivo del descuento<input id="gr" placeholder="Obligatorio si hay descuento"></label></div>
+   ${promos.map(p=>`<div class="warn">Promo aprobada en la Oficina: <b>${esc(p.data.titulo)}</b> · ${p.data.descuento.valor} % ${p.data.descuento.tipo==='linea'?'por línea':'total'} <button class="s" data-promo="${p.id}">Usar promo aprobada</button></div>`).join('')}
    <p id="ct" style="text-align:end;font-size:22px;font-weight:800"></p>
    <div class="acts"><button id="cx">Volver</button><button class="p" id="ok" ${blockers.length?'disabled':''}>Confirmar y descontar stock</button></div>`);
   const calc = () => { let sub=0, ld=0; const out = rows.filter(r=>r.deliver>0).map(r => { const st = r.deliver*r.price; let amt = 0; const v = parseFloat(r.dv)||0; if(v>0) amt = r.dt==='percent' ? Math.round(st*v/100) : Math.round(v*100); amt = Math.min(amt, st); sub+=st; ld+=amt; return {r, st, amt}; });
@@ -200,6 +202,10 @@ function confirmOrder(id){
     $('#cr').querySelectorAll('[data-v]').forEach(x=>x.oninput=()=>{rows[+x.dataset.v].dv=x.value; tot();}); tot(); };
   const tot = () => { const k = calc(); rows.forEach((r,i)=>{ const e = k.out.find(x=>x.r===r); const cell=$(`[data-s="${i}"]`); if(cell) cell.textContent = money(e?e.st-e.amt:0); }); $('#ct').textContent = 'Total remito ' + money(k.total) + (k.ld+k.gd?` (desc. ${money(k.ld+k.gd)})`:'') + (k.capped?' · Ojo: un descuento supera el importe y se limitó al máximo':''); };
   $('#gv').oninput = tot; $('#gt').onchange = tot; draw();
+  document.querySelectorAll('#mbox [data-promo]').forEach(btn => btn.onclick = () => { const p = promos.find(x=>x.id===btn.dataset.promo), d = p.data.descuento;
+    if(d.tipo==='total'){ $('#gt').value = 'percent'; $('#gv').value = d.valor; }
+    else { rows.forEach(r => { if((d.articulos||[]).includes(r.product)){ r.dt = 'percent'; r.dv = String(d.valor); } }); draw(); }
+    $('#gr').value = d.motivo; usedPromo = p; tot(); status('Promo cargada: revisá y confirmá'); });
   $('#cx').onclick = () => orderDetail(id);
   $('#ok').onclick = async () => {
     const k = calc(); if(!k.out.length) return status('No hay nada para entregar');
@@ -220,6 +226,7 @@ function confirmOrder(id){
       // Una sola transacción en el servidor: revisa stock real, descuenta, numera y guarda.
       const saved = await DB.rpc('confirm_order', {p_order: upd8});
       S.orders[o.id] = saved; for(const l of lines){ const p = S.products[l.product]; if(p) S.products[l.product] = {...p, stock: p.stock - l.qty}; }
+      if(usedPromo && hasDisc) DB.rpc('office_mark_applied', {p_id:usedPromo.id, p_detail:{titulo:usedPromo.data.titulo, pedido:o.id, numero:saved.number, cliente:o.customer?.name, total:saved.total, descuento:k.ld+k.gd}}).catch(()=>{});
       status('Remito N° '+num(saved.number)+' generado'); remito(o.id);
     } catch(e){ status('No se pudo confirmar: '+e.message, 8000); $('#ok').disabled=false; }
   };
@@ -480,6 +487,219 @@ async function changeMyPassword(){
     try { await DB.changeMyPassword(a); status('Contraseña cambiada'); closeModal(); } catch(e){ status('No se pudo cambiar: '+e.message, 6000); } };
 }
 
+// ---------- OFICINA VIRTUAL (solo la dueña) ----------
+const OF = {reports:[], proposals:[], log:[], settings:null, approved:[], loaded:false, busy:false, scene:null, tab:'tablero'};
+const AG = {stock:'Encargado de Depósito', clientes:'Analista de Clientes', comercial:'Ejecutivo Comercial', jefa:'Candela · Jefa'};
+const KIND = {reponer:'Reposición', promo_inmovilizado:'Promo inmovilizado', oferta_cliente:'Oferta a cliente', reactivacion:'Reactivación', cobranza:'Cobranza', aviso_vendedor:'Aviso a vendedor'};
+const PRIO = {alta:'red', media:'or', baja:''};
+async function ofLoad(){
+  const since = new Date(Date.now() - 70*864e5).toISOString();
+  const [reports, proposals, log, st] = await Promise.all([
+    DB.select('office_reports', 'id,run_id,agent,created_at,trigger,data', {gte:['created_at', since], order:['created_at', false], limit:60}),
+    DB.select('office_proposals', '*', {order:['created_at', false], limit:200}),
+    DB.select('office_log', '*', {order:['created_at', false], limit:200}),
+    DB.select('office_settings', 'id,data', {eq:{id:'settings'}})]);
+  Object.assign(OF, {reports, proposals, log, settings: st[0]?.data || {}, loaded:true});
+  ofApproved();
+}
+function ofApproved(){ const lim = Date.now() - 30*864e5; OF.approved = OF.proposals.filter(p => p.status==='aprobada' && p.data?.descuento && Date.parse(p.decided_at||p.created_at) > lim); }
+async function ofLoadApproved(){ if(!me().owner) return; try { OF.proposals = await DB.select('office_proposals', '*', {in:['status',['aprobada']], order:['created_at', false], limit:100}); ofApproved(); } catch(_){} }
+const ofLatest = a => OF.reports.find(r => r.agent === a);
+const ofPending = () => OF.proposals.filter(p => p.status === 'pendiente');
+function ofStates(){
+  const s = ofLatest('stock'), c = ofLatest('clientes'), m = ofLatest('comercial'), pend = ofPending().length;
+  if(OF.busy) return {stock:{estado:'trabajando'}, clientes:{estado:'trabajando'}, comercial:{estado:'trabajando'}, jefa:{estado:'quieto', texto:'Esperando informes'}};
+  const sr = s?.data?.resumen || {}, cr = c?.data?.resumen || {};
+  const stAl = (sr.sinStockConVentas||0) + (sr.stockBajo||0), clAl = (cr.bloqueados||0) + (cr.cercaBloqueo||0) + (cr.deudaVencida||0);
+  return {
+    stock: !s ? {estado:'quieto', texto:'Sin informes todavía'} : stAl ? {estado:'alerta', texto:stAl+' alertas de stock'} : {estado:'listo'},
+    clientes: !c ? {estado:'quieto', texto:'Sin informes todavía'} : clAl ? {estado:'alerta', texto:clAl+' clientes con deuda en riesgo'} : {estado:'listo'},
+    comercial: !m ? {estado:'quieto', texto:'Sin informes todavía'} : pend ? {estado:'aprobacion', texto:pend+' propuestas para aprobar'} : {estado:'listo', texto:'Sin pendientes'},
+    jefa: pend ? {estado:'aprobacion', texto:pend+' pendientes en la bandeja'} : {estado:'listo', texto:'Bandeja al día'}
+  };
+}
+const use3D = () => innerWidth >= 760 && window.Office3D && Office3D.canWebGL();
+async function oficina(full){
+  if(!me().owner) return route();
+  if(full){
+    $('#main').innerHTML = `<h1>Oficina Virtual</h1>
+      <div class="bar"><button class="p" id="ofrun">Que trabajen ahora</button><span class="mut" id="oflast"></span><span style="flex:1"></span><button id="ofcfg">Configuración</button></div>
+      <style>#ofscene{height:min(62vh,560px);border-radius:14px;background:#f3e6d6;margin-bottom:16px;overflow:hidden}
+      .of2d{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));margin-bottom:16px}
+      .of2d button{display:grid;justify-items:center;gap:6px;padding:16px 10px;border-radius:14px;background:var(--card);min-height:120px;text-align:center}
+      .of2d .av{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:20px;color:#fff;background:#161616}
+      .of2d .boss{grid-column:1/-1;background:var(--soft);border:2px solid var(--or)}
+      .ofst{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700}.ofst::before{content:'';width:9px;height:9px;border-radius:50%;background:var(--c)}
+      .tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:2px solid var(--ln);margin:6px 0 14px}.tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;flex:none}.tabs button.on{border-color:var(--or)}
+      .pcard{border:1px solid var(--ln);border-radius:12px;padding:14px;margin-bottom:12px;background:var(--card)}.pcard h4{margin:6px 0;font-size:18px}
+      .pcard dl{display:grid;grid-template-columns:8em 1fr;gap:4px 10px;margin:8px 0;font-size:15px}.pcard dt{color:var(--mut);font-weight:600}.pcard dd{margin:0}
+      .msg{background:var(--bg);border:1px dashed var(--ln);border-radius:8px;padding:8px 10px;margin:6px 0;font-size:14px;white-space:pre-wrap}
+      .cmp{font-size:13px;font-weight:700}.cmp.up{color:var(--red)}.cmp.dn{color:var(--grn)}
+      @media(max-width:600px){.pcard dl{grid-template-columns:1fr}}</style>
+      <div id="ofscene"></div><div class="tabs" id="oftabs"></div><div id="body"></div>`;
+    $('#ofrun').onclick = ofRun; $('#ofcfg').onclick = ofConfig;
+    if(!OF.loaded){ $('#body').innerHTML = '<p class="mut">Cargando la oficina…</p>'; try { await ofLoad(); } catch(e){ $('#body').innerHTML = `<div class="warn r">No se pudo cargar la oficina: ${esc(e.message)}</div>`; return; } }
+    ofScene();
+  }
+  if(!$('#oftabs')) return;
+  const pend = ofPending().length;
+  const tabs = [['tablero','Tablero'],['bandeja','Pendientes'+(pend?` (${pend})`:'')],['stock','Depósito'],['clientes','Clientes'],['historial','Semana a semana'],['registro','Registro']];
+  $('#oftabs').innerHTML = tabs.map(([k,l])=>`<button data-t="${k}" class="${OF.tab===k?'on':''}">${l}</button>`).join('');
+  $('#oftabs').querySelectorAll('[data-t]').forEach(b => b.onclick = () => { OF.tab = b.dataset.t; oficina(false); });
+  const last = ofLatest('comercial'); $('#oflast').textContent = OF.busy ? 'Trabajando…' : last ? 'Último informe: '+fmtDT(last.created_at)+(last.trigger==='automatico'?' (automático)':'') : 'Todavía no hay informes';
+  if(OF.scene?.update) OF.scene.update(ofStates()); else ofScene2D();
+  ({tablero:ofTablero, bandeja:ofBandeja, stock:ofStockTab, clientes:ofClientesTab, historial:ofHistorial, registro:ofRegistro})[OF.tab]($('#body'));
+}
+async function ofScene(){
+  const el = $('#ofscene'); if(!el) return;
+  if(OF.scene?.destroy) { OF.scene.destroy(); OF.scene = null; }
+  if(use3D()){ OF.mounting = true; el.style.height = ''; el.style.background = '';
+    try { const sc = await Office3D.mount(el, {onPick: ofPick}); OF.mounting = false; if(!el.isConnected){ sc.destroy(); return; } el.style.height = ''; OF.scene = sc; sc.update(ofStates()); return; }
+    catch(e){ console.warn('3D no disponible', e); OF.scene = null; OF.mounting = false; } }
+  ofScene2D();
+}
+function ofScene2D(){
+  const el = $('#ofscene'); if(!el || OF.scene || OF.mounting) return; el.style.height = 'auto'; el.style.background = 'none';
+  const st = ofStates(), S2 = window.Office3D?.STATE || {};
+  const card = (k, ini, cls='') => { const x = st[k], info = S2[x.estado] || {label:x.estado, color:'#888'};
+    return `<button data-k="${k}" class="${cls}"><span class="av" style="${k==='stock'?'background:#f26a10':k==='comercial'?'background:#fff;color:#161616;border:2px solid #161616':''}">${ini}</span><b>${esc(AG[k])}</b><span class="ofst" style="--c:${info.color}">${esc(x.texto||info.label)}</span></button>`; };
+  el.innerHTML = `<div class="of2d">${card('jefa','C','boss')}${card('stock','D')}${card('clientes','A')}${card('comercial','E')}</div>`;
+  el.querySelectorAll('[data-k]').forEach(b => b.onclick = () => ofPick(b.dataset.k));
+}
+function ofPick(k){ if(k==='jefa'){ OF.tab='bandeja'; oficina(false); $('#oftabs')?.scrollIntoView({behavior:'smooth'}); return; }
+  if(k==='comercial'){ OF.tab='bandeja'; oficina(false); $('#oftabs')?.scrollIntoView({behavior:'smooth'}); return; }
+  ofReportModal(k); }
+async function ofRun(){
+  if(OF.busy) return; OF.busy = true; oficina(false); $('#ofrun').disabled = true;
+  try { await DB.rpc('office_run_now', {}); await ofLoad(); status('Los agentes terminaron: '+ofPending().length+' propuestas para revisar'); OF.tab = ofPending().length ? 'bandeja' : 'tablero'; }
+  catch(e){ status('No pudieron trabajar: '+e.message, 8000); }
+  OF.busy = false; if($('#ofrun')) $('#ofrun').disabled = false; oficina(false);
+}
+const ofList = (arr, fn, empty='Nada para mostrar.') => arr?.length ? `<div class="scroll"><table class="stack">${fn.head}<tbody>${arr.map(fn.row).join('')}</tbody></table></div>` : `<p class="mut">${empty}</p>`;
+function ofTablero(b){
+  const s = ofLatest('stock')?.data, c = ofLatest('clientes')?.data, pend = ofPending();
+  const week = Date.now() - 7*864e5, appr = OF.log.filter(l => l.action==='aprobada' && Date.parse(l.created_at) > week);
+  if(!s){ b.innerHTML = '<div class="empty">Todavía no hay informes. Tocá <b>Que trabajen ahora</b> para que los agentes analicen stock y clientes.</div>'; return; }
+  b.innerHTML = `<div class="kpis"><div class="kpi hi"><b>${pend.length}</b><span>Propuestas pendientes</span></div>
+    <div class="kpi"><b class="${s.resumen.sinStockConVentas?'red':''}">${s.resumen.sinStockConVentas}</b><span>Sin stock y con ventas</span></div>
+    <div class="kpi"><b>${s.resumen.stockBajo}</b><span>Con stock bajo</span></div>
+    <div class="kpi"><b>${(c?.resumen.bloqueados||0)+(c?.resumen.cercaBloqueo||0)+(c?.resumen.deudaVencida||0)}</b><span>Clientes con deuda en riesgo</span></div>
+    <div class="kpi"><b>${appr.length}</b><span>Acciones aprobadas en la semana</span></div></div>
+    <h2>Alertas de stock del día</h2>${ofList((s.urgentes||[]).slice(0,8), {head:'<thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Vendidas 30 días</th><th>Motivo</th></tr></thead>', row:u=>`<tr><td>${esc(u.name)}</td><td class="n">${u.stock}</td><td class="n">${u.vendidas}</td><td>${esc(u.motivo)}</td></tr>`}, 'Sin alertas de stock.')}
+    ${(s.urgentes||[]).length>8?`<p class="mut">Y ${s.urgentes.length-8} más en la pestaña Depósito.</p>`:''}
+    <h2>Clientes en riesgo</h2>${ofList((c?.riesgo||[]).slice(0,8), {head:'<thead><tr><th>Cliente</th><th>Motivo</th><th class="n">Saldo</th></tr></thead>', row:r=>`<tr><td>${esc(r.name)}</td><td>${(r.motivos||[]).map(esc).join(' · ')}</td><td class="n">${money(r.saldo)}</td></tr>`}, 'Ningún cliente en riesgo.')}
+    <h2>Propuestas pendientes</h2>${pend.length ? pend.slice(0,5).map(p=>`<p><span class="tag ${PRIO[p.priority]}">${p.priority}</span> ${esc(p.data.titulo)}</p>`).join('')+'<button id="gob">Ir a la bandeja</button>' : '<p class="mut">No hay propuestas pendientes.</p>'}
+    <h2>Aprobadas en los últimos 7 días</h2>${ofList(appr, {head:'<thead><tr><th>Fecha</th><th>Acción</th><th>Aprobó</th><th>Resultado esperado</th></tr></thead>', row:l=>`<tr><td>${fmtDT(l.created_at)}</td><td>${esc(l.data?.titulo)}</td><td>${esc(l.by_user)}</td><td>${esc(l.data?.esperado)}</td></tr>`}, 'Todavía no se aprobó nada esta semana.')}`;
+  if($('#gob')) $('#gob').onclick = () => { OF.tab='bandeja'; oficina(false); };
+}
+function ofPropCard(p, actions){
+  const a = p.data.afectados || {}, d = p.data.descuento;
+  const cls = (a.clientes||[]).map(c=>esc(c.name)).join(', '), arts = (a.articulos||[]).map(x=>esc(x.name)+(x.sugerido?` (pedir ${x.sugerido})`:'')).join(', ');
+  const hist = (p.data.historial||[]).map(h=>`<div class="mut">v${h.version}: ${esc(h.comentario)} (${esc(h.por)}, ${fmtDT(h.fecha)})</div>`).join('');
+  const msgs = (p.data.mensajes||[]).map((m,i)=>{ const ph = String(m.telefono||'').replace(/\D/g,''); const wa = ph ? 'https://wa.me/'+(ph.startsWith('54')?ph:'549'+ph.replace(/^0/,''))+'?text='+encodeURIComponent(m.texto) : '';
+    return `<div class="msg"><b>Para ${esc(m.para)}${m.telefono?' · '+esc(m.telefono):''}</b>\n${esc(m.texto)}</div><div class="row"><button class="s" data-copy="${p.id}|${i}">Copiar mensaje</button>${wa?`<a class="s" href="${esc(wa)}" target="_blank" rel="noopener" style="font-size:14px">Abrir en WhatsApp (no se envía solo)</a>`:''}</div>`; }).join('');
+  return `<div class="pcard"><div class="row"><span class="tag ${PRIO[p.priority]}">Prioridad ${p.priority}</span><span class="tag">${esc(KIND[p.kind]||p.kind)}</span>${p.version>1?`<span class="tag or">Versión ${p.version}</span>`:''}<span class="mut">${fmtDT(p.created_at)}</span></div>
+    <h4>${esc(p.data.titulo)}</h4><dl><dt>Objetivo</dt><dd>${esc(p.data.objetivo)}</dd>${cls?`<dt>Clientes</dt><dd>${cls}</dd>`:''}${arts?`<dt>Artículos</dt><dd>${arts}</dd>`:''}
+    <dt>Acción</dt><dd>${esc(p.data.accion)}</dd><dt>Impacto</dt><dd>${esc(p.data.impacto)}</dd>${d?`<dt>Descuento</dt><dd>${d.valor} % ${d.tipo==='linea'?'por línea':'total del pedido'} · motivo "${esc(d.motivo)}"</dd>`:''}</dl>
+    ${hist}${msgs?`<details><summary>Mensajes listos (${p.data.mensajes.length})</summary>${msgs}</details>`:''}
+    ${p.status!=='pendiente'?`<p class="mut">${esc(p.status)} por ${esc(p.decided_by||'—')} el ${fmtDT(p.decided_at)}${p.comment?' · '+esc(p.comment):''}</p>`:''}
+    ${actions && p.status==='pendiente'?`<div class="acts" style="justify-content:flex-start"><button class="p" data-ap="${p.id}">Aprobar</button><button data-ch="${p.id}">Pedir cambios</button><button class="d" data-rj="${p.id}">Rechazar</button></div>`:''}</div>`;
+}
+function ofBindCards(b){
+  b.querySelectorAll('[data-copy]').forEach(x => x.onclick = async () => { const [id,i] = x.dataset.copy.split('|'); const p = OF.proposals.find(q=>q.id===id); try { await navigator.clipboard.writeText(p.data.mensajes[+i].texto); status('Mensaje copiado'); } catch(_){ status('No se pudo copiar: seleccioná el texto a mano'); } });
+  b.querySelectorAll('[data-ap]').forEach(x => x.onclick = () => ofDecide(x.dataset.ap, 'aprobar'));
+  b.querySelectorAll('[data-rj]').forEach(x => x.onclick = () => ofDecide(x.dataset.rj, 'rechazar'));
+  b.querySelectorAll('[data-ch]').forEach(x => x.onclick = () => ofChanges(x.dataset.ch));
+}
+function ofBandeja(b){
+  const pend = ofPending().sort((x,y)=>({alta:0,media:1,baja:2}[x.priority]-{alta:0,media:1,baja:2}[y.priority]));
+  const recent = OF.proposals.filter(p => !['pendiente','reemplazada'].includes(p.status)).slice(0,10);
+  b.innerHTML = (pend.length ? pend.map(p=>ofPropCard(p,true)).join('') : '<div class="empty">No hay propuestas pendientes de aprobación.</div>') +
+    (recent.length ? `<h2>Decididas recientemente</h2>${recent.map(p=>ofPropCard(p,false)).join('')}` : '');
+  ofBindCards(b);
+}
+async function ofDecide(id, action){
+  const p = OF.proposals.find(q=>q.id===id); let comment = null;
+  if(action==='rechazar'){ comment = await askText('Motivo del rechazo de "'+p.data.titulo+'"'); if(!comment) return; }
+  else if(!await ask('¿Aprobar "'+p.data.titulo+'"? Queda en el registro. No cambia stock, precios, pedidos ni clientes: si lleva descuento, aparece como sugerencia al confirmar pedidos de esos clientes.')) return;
+  try { await DB.rpc('office_decide', {p_id:id, p_action:action, p_comment:comment, p_changes:null}); await ofLoad(); status(action==='aprobar'?'Propuesta aprobada':'Propuesta rechazada'); oficina(false); }
+  catch(e){ status(e.message, 7000); }
+}
+function ofChanges(id){
+  const p = OF.proposals.find(q=>q.id===id), d = p.data.descuento;
+  openModal(`<h3>Pedir cambios · ${esc(p.data.titulo)}</h3><label>Comentario para el agente<input id="chc" placeholder="Qué querés que cambie"></label>
+    <div class="grid" style="margin-top:12px"><label>Prioridad<select id="chp">${['alta','media','baja'].map(x=>`<option ${p.priority===x?'selected':''}>${x}</option>`).join('')}</select></label>
+    ${d?`<label>Descuento %<input id="chd" type="number" min="0" max="100" step="0.5" value="${d.valor}"></label>`:''}</div>
+    ${(p.data.mensajes||[]).map((m,i)=>`<label style="margin-top:12px">Mensaje para ${esc(m.para)}<textarea data-m="${i}" rows="3">${esc(m.texto)}</textarea></label>`).join('')}
+    <p class="mut">El agente devuelve una versión nueva con estos cambios a la bandeja.</p><div class="acts"><button id="cx">Cancelar</button><button class="p" id="sv">Enviar cambios</button></div>`);
+  $('#cx').onclick = closeModal;
+  $('#sv').onclick = async () => { const comment = $('#chc').value.trim(); if(!comment) return status('Escribí el comentario');
+    const changes = {priority: $('#chp').value};
+    if(d){ const v = parseFloat($('#chd').value); if(!(v>=0 && v<=100)) return status('Descuento entre 0 y 100'); changes.descuento = {...d, valor:v}; }
+    if(p.data.mensajes?.length){ changes.mensajes = p.data.mensajes.map((m,i)=>{ let t = document.querySelector(`[data-m="${i}"]`).value; if(d && changes.descuento.valor!==d.valor) t = t.split(d.valor+'%').join(changes.descuento.valor+'%'); return {...m, texto:t}; }); }
+    try { await DB.rpc('office_decide', {p_id:id, p_action:'cambios', p_comment:comment, p_changes:changes}); await ofLoad(); closeModal(); status('Cambios enviados: hay una versión nueva en la bandeja'); OF.tab='bandeja'; oficina(false); }
+    catch(e){ status(e.message, 7000); } };
+}
+function ofStockTab(b){
+  const r = ofLatest('stock'); if(!r){ b.innerHTML = '<p class="mut">Sin informes del Encargado de Depósito.</p>'; return; } const s = r.data;
+  b.innerHTML = `<p class="mut">Informe del ${fmtDT(r.created_at)} · promedio de ventas de los últimos ${s.ventanaDias} días · reposición para ${s.coberturaObjetivo} días</p>
+    <div class="kpis"><div class="kpi"><b>${s.resumen.sinStock}</b><span>Sin stock</span></div><div class="kpi"><b>${s.resumen.stockBajo}</b><span>Stock bajo (≤ mínimo)</span></div><div class="kpi"><b>${s.resumen.inmovilizados}</b><span>Sin venta en ${s.sinMovimientoDias} días · ${money(s.resumen.valorInmovilizado)}</span></div><div class="kpi"><b>${s.resumen.ventaRapida}</b><span>Venta rápida (menos de ${s.rapidoCoberturaDias} días)</span></div></div>
+    <h2>1. Alertas urgentes</h2>${ofList(s.urgentes, {head:'<thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Mínimo</th><th class="n">Vendidas</th><th class="n">Cobertura</th><th>Motivo</th></tr></thead>', row:u=>`<tr><td>${esc(u.name)}</td><td class="n">${u.stock}</td><td class="n">${u.minimo}</td><td class="n">${u.vendidas}</td><td class="n">${u.cobertura!=null?u.cobertura+' días':'—'}</td><td>${esc(u.motivo)}</td></tr>`}, 'Sin alertas.')}
+    <h2>2. Reposición sugerida</h2>${ofList(s.reposicion, {head:'<thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Venta diaria</th><th class="n">Cobertura</th><th class="n">Pedir</th></tr></thead>', row:u=>`<tr><td>${esc(u.name)}</td><td class="n">${u.stock}</td><td class="n">${u.promedioDiario}</td><td class="n">${u.cobertura!=null?u.cobertura+' días':'—'}</td><td class="n"><b>${u.sugerido}</b></td></tr>`}, 'No hace falta reponer.')}
+    <h2>3. Artículos inmovilizados</h2>${ofList(s.inmovilizados, {head:'<thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Valor</th><th>Última venta</th></tr></thead>', row:u=>`<tr><td>${esc(u.name)}</td><td class="n">${u.stock}</td><td class="n">${money(u.valor)}</td><td>${u.ultimaVenta?fmtD(u.ultimaVenta):'Nunca'}</td></tr>`}, 'No hay artículos inmovilizados.')}
+    <h2>Venta rápida</h2>${ofList(s.ventaRapida, {head:'<thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Vendidas</th><th class="n">Cobertura</th></tr></thead>', row:u=>`<tr><td>${esc(u.name)}</td><td class="n">${u.stock}</td><td class="n">${u.vendidas}</td><td class="n">${u.cobertura} días</td></tr>`})}`;
+}
+function ofClientesTab(b){
+  const r = ofLatest('clientes'); if(!r){ b.innerHTML = '<p class="mut">Sin informes del Analista de Clientes.</p>'; return; } const c = r.data, R = c.resumen;
+  const var30 = R.ventas30Anterior ? Math.round((R.ventas30/R.ventas30Anterior-1)*100) : null;
+  const sem = c.vendedores?.semanal||[], mes = c.vendedores?.mensual||[];
+  b.innerHTML = `<p class="mut">Informe del ${fmtDT(r.created_at)}</p>
+    <div class="kpis"><div class="kpi hi"><b>${money(R.ventas30)}</b><span>Ventas últimos 30 días${var30!=null?` (${var30>0?'+':''}${var30} % vs. 30 días anteriores)`:''}</span></div><div class="kpi"><b>${money(Math.round(R.ticket30||0))}</b><span>Ticket promedio</span></div><div class="kpi"><b>${R.activos30}</b><span>Clientes que compraron en 30 días</span></div><div class="kpi"><b>${R.inactivos+R.bajaFrecuencia}</b><span>Inactivos o con menos frecuencia</span></div></div>
+    <h2>Ranking de clientes (90 días)</h2>${ofList(c.ranking, {head:'<thead><tr><th>#</th><th>Cliente</th><th>Vendedor</th><th class="n">Ventas 90 días</th><th class="n">Pedidos</th><th class="n">Ticket</th><th>Más compra</th></tr></thead>', row:(x)=>`<tr><td>${c.ranking.indexOf(x)+1}</td><td>${esc(x.name)}</td><td>${esc(sellerName(x.vendedor))}</td><td class="n">${money(x.ventas90)}</td><td class="n">${x.pedidos}</td><td class="n">${money(x.ticket)}</td><td>${(x.top||[]).map(t=>esc(t.name)).join(', ')}</td></tr>`})}
+    <h2>Clientes en riesgo</h2>${ofList(c.riesgo, {head:'<thead><tr><th>Cliente</th><th>Vendedor</th><th>Motivo</th><th class="n">Saldo</th></tr></thead>', row:x=>`<tr><td>${esc(x.name)}</td><td>${esc(sellerName(x.vendedor))}</td><td>${(x.motivos||[]).map(esc).join(' · ')}</td><td class="n">${money(x.saldo)}</td></tr>`}, 'Ningún cliente en riesgo.')}
+    <h2>Oportunidades</h2>${ofList(c.oportunidades, {head:'<thead><tr><th>Cliente</th><th>Compra</th><th>Nunca compró</th><th>Sugerido</th></tr></thead>', row:x=>`<tr><td>${esc(x.name)}</td><td>${(x.compra||[]).map(esc).join(', ')}</td><td>${esc(x.noCompra)}</td><td>${esc(x.sugerido?.name)}</td></tr>`}, 'Sin oportunidades detectadas.')}
+    <h2>Ventas por vendedor · semanal</h2>${ofList(sem, {head:'<thead><tr><th>Semana del</th><th>Vendedor</th><th class="n">Pedidos</th><th class="n">Total</th></tr></thead>', row:x=>`<tr><td>${esc(x.semana.slice(8,10)+'/'+x.semana.slice(5,7))}</td><td>${esc(sellerName(x.vendedor))}</td><td class="n">${x.pedidos}</td><td class="n">${money(x.total)}</td></tr>`})}
+    <h2>Ventas por vendedor · mensual</h2>${ofList(mes, {head:'<thead><tr><th>Mes</th><th>Vendedor</th><th class="n">Pedidos</th><th class="n">Total</th></tr></thead>', row:x=>`<tr><td>${esc(x.mes)}</td><td>${esc(sellerName(x.vendedor))}</td><td class="n">${x.pedidos}</td><td class="n">${money(x.total)}</td></tr>`})}`;
+}
+function ofReportModal(k){
+  openModal(`<h3>${esc(AG[k])}</h3><div id="ofrm"></div><div class="acts"><button id="cl">Cerrar</button></div>`);
+  (k==='stock'?ofStockTab:ofClientesTab)($('#ofrm')); $('#cl').onclick = closeModal;
+}
+function ofMetrics(run){ const rs = OF.reports.filter(r=>r.run_id===run); const s = rs.find(r=>r.agent==='stock')?.data?.resumen||{}, c = rs.find(r=>r.agent==='clientes')?.data?.resumen||{}, m = rs.find(r=>r.agent==='comercial')?.data||{};
+  return {'Sin stock con ventas':s.sinStockConVentas, 'Stock bajo':s.stockBajo, 'Inmovilizados':s.inmovilizados, 'Valor inmovilizado':s.valorInmovilizado, 'Ventas 30 días':c.ventas30, 'Clientes activos 30 días':c.activos30, 'Clientes con deuda en riesgo':(c.bloqueados||0)+(c.cercaBloqueo||0)+(c.deudaVencida||0), 'Propuestas':m.propuestas}; }
+function ofHistorial(b){
+  const runs = OF.reports.filter(r=>r.agent==='comercial');
+  if(!runs.length){ b.innerHTML = '<p class="mut">Todavía no hay informes guardados.</p>'; return; }
+  const cur = runs[0], prev = runs.find(r => Date.parse(cur.created_at) - Date.parse(r.created_at) >= 6.5*864e5);
+  const A = ofMetrics(cur.run_id), B = prev ? ofMetrics(prev.run_id) : null;
+  const good = {'Ventas 30 días':1, 'Clientes activos 30 días':1};
+  const fmt = (k,v) => v==null ? '—' : /Valor|Ventas/.test(k) ? money(v) : v;
+  b.innerHTML = `<p class="mut">${B?`Último informe (${fmtDT(cur.created_at)}) contra el de hace una semana (${fmtDT(prev.created_at)}).`:'Cuando haya un informe de hace 7 días o más, acá vas a ver la comparación. Se guardan los últimos 70 días.'}</p>
+    <div class="scroll"><table><thead><tr><th>Indicador</th><th class="n">Ahora</th>${B?'<th class="n">Hace una semana</th><th class="n">Cambio</th>':''}</tr></thead><tbody>${Object.keys(A).map(k=>{ const a=A[k], p=B?.[k]; const d = (a!=null&&p!=null)? a-p : null;
+      const cls = d==null||d===0 ? '' : ((d>0) === !!good[k] ? 'dn' : 'up');
+      return `<tr><td>${k}</td><td class="n">${fmt(k,a)}</td>${B?`<td class="n">${fmt(k,p)}</td><td class="n"><span class="cmp ${cls}">${d==null?'—':(d>0?'+':'')+(/Valor|Ventas/.test(k)?money(d):d)}</span></td>`:''}</tr>`; }).join('')}</tbody></table></div>
+    <h2>Informes guardados</h2>${ofList(runs, {head:'<thead><tr><th>Fecha</th><th>Origen</th><th class="n">Propuestas</th></tr></thead>', row:r=>`<tr><td>${fmtDT(r.created_at)}</td><td>${r.trigger==='automatico'?'Automático':'Manual'}</td><td class="n">${r.data.propuestas??'—'}</td></tr>`})}`;
+}
+function ofRegistro(b){
+  const N = {aprobada:'Aprobada', rechazada:'Rechazada', cambios:'Cambios pedidos', aplicada:'Aplicada en la app'};
+  b.innerHTML = `<p class="mut">Todas las decisiones sobre propuestas, con fecha, quién decidió y el resultado esperado.</p>`+ofList(OF.log, {head:'<thead><tr><th>Fecha</th><th>Decisión</th><th>Propuesta</th><th>Quién</th><th>Comentario / resultado esperado</th></tr></thead>',
+    row:l=>`<tr><td>${fmtDT(l.created_at)}</td><td>${esc(N[l.action]||l.action)}</td><td>${esc(l.data?.titulo||'')}${l.data?.numero?` · remito N° ${num(l.data.numero)}`:''}</td><td>${esc(l.by_user)}</td><td>${esc([l.comment, l.data?.esperado].filter(Boolean).join(' · '))}</td></tr>`}, 'Todavía no hay decisiones registradas.');
+}
+function ofConfig(){
+  const s = OF.settings || {}, au = s.autoRun || {enabled:false, hour:7};
+  const F = [['sinMovimientoDias','Días sin venta para considerar inmovilizado'],['ventanaVentasDias','Días para calcular el promedio de ventas'],['coberturaObjetivo','Días de venta a cubrir al reponer'],['rapidoCoberturaDias','Venta rápida si quedan menos de N días'],['clienteInactivoDias','Cliente inactivo si no compra en N días'],['descuentoReactivacion','% sugerido para reactivar clientes'],['descuentoInmovilizado','% sugerido para mover inmovilizados']];
+  openModal(`<h3>Configuración de la oficina</h3><p class="mut">El umbral de stock bajo de cada artículo es su <b>stock mínimo</b> (se cambia en Stock → Editar).</p>
+    <div class="grid">${F.map(([k,l])=>`<label>${l}<input type="number" min="0" id="of_${k}" value="${s[k]??''}"></label>`).join('')}</div>
+    <h2>Ejecución automática</h2><div class="grid"><label>Que trabajen solos todos los días<select id="of_auto"><option value="0" ${au.enabled?'':'selected'}>No, solo cuando pido</option><option value="1" ${au.enabled?'selected':''}>Sí</option></select></label>
+    <label>Hora (Argentina)<select id="of_hour">${Array.from({length:24},(_,h)=>`<option value="${h}" ${au.hour===h?'selected':''}>${String(h).padStart(2,'0')}:00</option>`).join('')}</select></label></div>
+    <div class="acts"><button id="cx">Cancelar</button><button class="p" id="sv">Guardar</button></div>`);
+  $('#cx').onclick = closeModal;
+  $('#sv').onclick = async () => { const data = {...s}; for(const [k] of F){ const v = parseInt($('#of_'+k).value); if(!(v>=0)) return status('Revisá los números'); data[k] = v; }
+    try { await DB.updateRow('office_settings', 'settings', {data}); const en = $('#of_auto').value==='1', h = parseInt($('#of_hour').value);
+      if(en !== !!au.enabled || h !== au.hour) await DB.rpc('office_set_auto', {p_enabled:en, p_hour:h});
+      await ofLoad(); closeModal(); status('Configuración guardada'+(en?` · trabajan solos todos los días a las ${String(h).padStart(2,'0')}:00`:'')); } catch(e){ status('No se pudo guardar: '+e.message, 7000); } };
+}
+
 // ---------- USUARIOS (solo la dueña) ----------
 let USERS_LIST = null;
 async function usuarios(full){
@@ -534,6 +754,7 @@ async function loadData(){
   COLS.forEach((c,i) => { S[c] = {}; res[i].forEach(r => S[c][r.id] = {...r.data, id: r.data?.id || r.id}); });
   if(!S.meta.settings) S.meta.settings = {};
   if(!isAdmin()) await loadSummary();
+  if(me().owner) await ofLoadApproved();
 }
 async function loadSummary(){ try { const rows = await DB.rpc('account_summary', {}); SUMMARY = {}; rows.forEach(r => SUMMARY[r.client] = r); } catch(_){} }
 let sumT = null; const summarySoon = () => { if(isAdmin()) return; clearTimeout(sumT); sumT = setTimeout(async()=>{ await loadSummary(); rerender(); }, 800); };
@@ -569,8 +790,8 @@ async function start(ses){
   route();
 }
 // Si se publicó una versión nueva, recarga sola (o avisa si hay un formulario abierto).
-async function checkVersion(){ try { const v = (await (await fetch('version.txt?t='+Date.now(), {cache:'no-store'})).text()).trim();
-  if(v && v !== APP_VERSION){ if($('#modal').style.display!=='block' && !document.querySelector('#dlg')) location.reload(); else status('Hay una versión nueva de la app: guardá lo que estás haciendo y recargá la página.', 0); } } catch(_){} }
+async function checkVersion(){ try { const r = await fetch('version.txt?t='+Date.now(), {cache:'no-store'}); if(!r.ok) return; const v = (await r.text()).trim();
+  if(/^\d{12}$/.test(v) && v > APP_VERSION){ if($('#modal').style.display!=='block' && !document.querySelector('#dlg')) location.reload(); else status('Hay una versión nueva de la app: guardá lo que estás haciendo y recargá la página.', 0); } } catch(_){} }
 setInterval(checkVersion, 120000); addEventListener('focus', checkVersion);
 (async () => {
   checkVersion();
