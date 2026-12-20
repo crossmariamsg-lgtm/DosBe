@@ -1,5 +1,6 @@
 {
 // ===== Estado y utilidades =====
+const APP_VERSION = '202612192302';
 const COLS = ['products','clients','orders','entries','payments','adjustments','commissionPayments','meta'];
 const S = {}; COLS.forEach(c => S[c] = {}); let SUMMARY = {};
 const loaded = new Set();
@@ -567,7 +568,12 @@ async function start(ses){
       if(['orders','payments','clients'].includes(col)) summarySoon(); rerender(); }); }
   route();
 }
+// Si se publicó una versión nueva, recarga sola (o avisa si hay un formulario abierto).
+async function checkVersion(){ try { const v = (await (await fetch('version.txt?t='+Date.now(), {cache:'no-store'})).text()).trim();
+  if(v && v !== APP_VERSION){ if($('#modal').style.display!=='block' && !document.querySelector('#dlg')) location.reload(); else status('Hay una versión nueva de la app: guardá lo que estás haciendo y recargá la página.', 0); } } catch(_){} }
+setInterval(checkVersion, 120000); addEventListener('focus', checkVersion);
 (async () => {
+  checkVersion();
   try { const ses = await DB.session(); if(ses) await start(ses); else showLogin(); }
   catch(e){ showLogin('No se pudo conectar: '+e.message); }
 })();
