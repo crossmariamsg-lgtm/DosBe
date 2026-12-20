@@ -1,6 +1,6 @@
 {
 // ===== Estado y utilidades =====
-const APP_VERSION = '202612201128';
+const APP_VERSION = '202612201202';
 const COLS = ['products','clients','orders','entries','payments','adjustments','commissionPayments','meta'];
 const S = {}; COLS.forEach(c => S[c] = {}); let SUMMARY = {};
 const loaded = new Set();
@@ -124,6 +124,7 @@ function orderDetail(id){
    ${o.note?`<p><b>Nota:</b> ${esc(o.note)}</p>`:''}
    ${linesTable(o.lines, disc)}
    ${o.shortfalls?.length?`<div class="warn">Faltantes sin cargo: ${o.shortfalls.map(s=>esc(s.name)+' ('+((s.requested||s.qty)-(o.lines.find(l=>l.product===s.product)?.qty||0))+')').join(', ')}</div>`:''}
+   ${o.status==='Pendiente' && hasDraft(o.discountDraft)?`<div class="warn">Descuento previsto${o.discountDraft.reason?' · motivo: '+esc(o.discountDraft.reason):''}. Se aplica al confirmar.</div>`:''}
    ${disc?`<p class="mut" style="text-align:end">Subtotal ${money(o.subtotal)}${o.lineDiscountTotal?' · Desc. por artículo −'+money(o.lineDiscountTotal):''}${o.generalDiscount?.amount?' · Desc. general −'+money(o.generalDiscount.amount)+(o.generalDiscount.type==='percent'?' ('+o.generalDiscount.value+' %)':''):''}${o.discounts?.lines?.[0]?.reason||o.generalDiscount?.reason?' · Motivo: '+esc(o.discounts?.lines?.[0]?.reason||o.generalDiscount?.reason):''}</p>`:''}
    <p style="text-align:end;font-size:22px;font-weight:800">Total ${money(o.total)}</p>
    <div class="acts">${acts.join('')}<button id="cl">Cerrar</button></div>`);
@@ -135,10 +136,18 @@ function orderDetail(id){
   if($('#an')) $('#an').onclick = () => voidOrder(o.id);
 }
 
+// Descuento previsto en un pedido pendiente (misma regla que al confirmar: % o $ por línea, y general sobre el neto)
+function draftCalc(lines, dr){ let sub=0, ld=0; const per = lines.map(l => { const st = l.qty*l.price; const d = dr?.lines?.[l.product]; let amt = 0;
+    if(d && d.value>0) amt = d.type==='percent' ? Math.round(st*d.value/100) : Math.round(d.value*100); amt = Math.min(amt, st); sub+=st; ld+=amt; return {st, amt}; });
+  const g = dr?.general; let gd = 0; if(g && g.value>0) gd = g.type==='percent' ? Math.round((sub-ld)*g.value/100) : Math.round(g.value*100); gd = Math.min(gd, sub-ld);
+  return {per, sub, ld, gd, total: sub-ld-gd}; }
+const hasDraft = dr => !!dr && ((dr.general?.value>0) || Object.values(dr.lines||{}).some(d=>d.value>0));
+
 // Editor de pedido (nuevo o pendiente)
 function orderEditor(id){
   const o = id ? S.orders[id] : null;
   let lines = o ? o.lines.map(l => ({product:l.product, qty:l.qty})) : [];
+  const dr0 = o?.discountDraft || null; const dl = {...(dr0?.lines||{})}; const canDisc = isAdmin();
   openModal(`<h3>${o?'Editar pedido':'Nuevo pedido'}</h3>
    <div class="grid"><label>Cliente<input id="oc" list="cl-list" placeholder="Nombre, razón social o CUIT" value="${o?esc(o.customer?.name):''}"></label>
    <label>Vendedor<select id="os" ${isAdmin()?'':'disabled'}>${sellers().map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select></label></div>
@@ -147,6 +156,9 @@ function orderEditor(id){
    <label style="margin-top:12px">Agregar artículo<input id="op" list="pr-list" placeholder="Buscar por nombre o código"></label>
    <datalist id="pr-list">${products().map(p=>`<option value="${esc(p.code+' | '+p.name)}">Stock ${p.stock}</option>`).join('')}</datalist>
    <div id="ol" style="margin-top:10px"></div>
+   ${canDisc ? `<div class="grid" style="margin-top:12px"><label>Descuento general<span class="row"><select id="egt" style="width:auto"><option value="percent" ${dr0?.general?.type==='fixed'?'':'selected'}>%</option><option value="fixed" ${dr0?.general?.type==='fixed'?'selected':''}>$</option></select><input id="egv" type="number" min="0" step="any" style="flex:1" value="${dr0?.general?.value||''}"></span></label><label>Motivo del descuento<input id="egr" value="${esc(dr0?.reason||'')}" placeholder="Obligatorio si hay descuento"></label></div><p class="mut">El descuento queda previsto en el pedido y se aplica al confirmar (ahí se puede revisar). Por línea: % o monto total de la línea.</p>`
+     : (hasDraft(dr0) ? `<div class="warn">Este pedido tiene un descuento previsto por ${esc(dr0.by||'la administración')}${dr0.reason?' · motivo: '+esc(dr0.reason):''}.</div>` : '')}
+   <p id="otot" style="text-align:end;font-weight:800"></p>
    <label style="margin-top:12px">Nota<input id="on" value="${o?esc(o.note):''}"></label>
    <div class="warn">Los pedidos pendientes no reservan stock. El stock se descuenta al confirmar.</div>
    <div class="acts"><button id="cx">Cancelar</button><button class="p" id="sv">Guardar pedido</button></div>`);
@@ -155,20 +167,32 @@ function orderEditor(id){
     if(!o || o.client!==c.id) $('#os').value = c.sellerId || me().seller; else $('#os').value = o.sellerId || c.sellerId || me().seller;
     const a = account(c.id); $('#cinfo').innerHTML = `<p class="mut">${esc(c.address)} · CUIT ${esc(c.tax)||'—'} · Saldo ${money(a.balance)}</p>${a.blocked?`<div class="warn r">Cliente bloqueado: ${a.unpaid.length} remitos sin saldar. Se puede cargar el pedido, pero no confirmarlo hasta que pague.</div>`:''}${!c.sellerId?'<div class="warn">Sin vendedor habitual asignado.</div>':''}`; };
   $('#oc').addEventListener('change', showC); if(o) showC(); else $('#os').value = me().seller;
-  const drawLines = () => { const total = lines.reduce((s,l)=>s+(S.products[l.product]?.price||0)*l.qty,0);
-    $('#ol').innerHTML = lines.length ? `<table><thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Cant.</th><th class="n">Subtotal</th><th></th></tr></thead><tbody>${lines.map((l,i)=>{const p=S.products[l.product]||{};return `<tr><td>${esc(p.name)}<br><span class="mut">${money(p.price)}</span></td><td class="n ${p.stock<l.qty?'red':''}">${p.stock??'—'}</td><td class="n"><input type="number" min="1" step="1" value="${l.qty}" data-q="${i}" style="width:84px"></td><td class="n">${money((p.price||0)*l.qty)}</td><td><button class="s" data-rm="${i}" aria-label="Quitar">✕</button></td></tr>`}).join('')}</tbody></table><p style="text-align:end;font-weight:800">Total estimado ${money(total)}</p>` : '<p class="mut">Todavía no agregaste artículos.</p>';
-    $('#ol').querySelectorAll('[data-q]').forEach(x => x.onchange = () => { lines[+x.dataset.q].qty = Math.max(1, parseInt(x.value)||1); drawLines(); });
+  const draft = () => ({lines: Object.fromEntries(Object.entries(dl).filter(([k,d])=>d.value>0 && lines.some(l=>l.product===k))),
+    general: canDisc ? {type:$('#egt').value, value:parseFloat($('#egv').value)||0} : dr0?.general, reason: canDisc ? $('#egr').value.trim() : dr0?.reason});
+  const priced = () => lines.map(l => ({...l, price:S.products[l.product]?.price||0}));
+  const totals = () => { const k = draftCalc(priced(), draft());
+    k.per.forEach((x,i) => { const c = $(`[data-st="${i}"]`); if(c) c.textContent = money(x.st - x.amt); });
+    $('#otot').textContent = lines.length ? (k.ld+k.gd ? `Subtotal ${money(k.sub)} · Descuentos −${money(k.ld+k.gd)} · Total estimado ${money(k.total)}` : `Total estimado ${money(k.total)}`) : ''; };
+  const drawLines = () => {
+    $('#ol').innerHTML = lines.length ? `<div class="scroll"><table><thead><tr><th>Artículo</th><th class="n">Stock</th><th class="n">Cant.</th>${canDisc?'<th>Descuento</th>':''}<th class="n">Subtotal</th><th></th></tr></thead><tbody>${lines.map((l,i)=>{const p=S.products[l.product]||{}, d=dl[l.product]||{type:'percent',value:''};return `<tr><td>${esc(p.name)}<br><span class="mut">${money(p.price)}</span></td><td class="n ${p.stock<l.qty?'red':''}">${p.stock??'—'}</td><td class="n"><input type="number" min="1" step="1" value="${l.qty}" data-q="${i}" style="width:84px"></td>${canDisc?`<td><span class="row" style="flex-wrap:nowrap"><select data-dt="${i}" style="width:62px;padding:8px 4px"><option value="percent" ${d.type==='fixed'?'':'selected'}>%</option><option value="fixed" ${d.type==='fixed'?'selected':''}>$</option></select><input type="number" min="0" step="any" value="${d.value||''}" data-dv="${i}" style="width:84px"></span></td>`:''}<td class="n" data-st="${i}"></td><td><button class="s" data-rm="${i}" aria-label="Quitar">✕</button></td></tr>`}).join('')}</tbody></table></div>` : '<p class="mut">Todavía no agregaste artículos.</p>';
+    $('#ol').querySelectorAll('[data-q]').forEach(x => x.oninput = () => { const l = lines[+x.dataset.q]; l.qty = Math.max(1, parseInt(x.value)||1); const p = S.products[l.product]||{}; x.closest('tr').children[1].classList.toggle('red', (p.stock??0) < l.qty); totals(); });
+    $('#ol').querySelectorAll('[data-dt]').forEach(x => x.onchange = () => { const pid = lines[+x.dataset.dt].product; dl[pid] = {...(dl[pid]||{value:0}), type:x.value}; totals(); });
+    $('#ol').querySelectorAll('[data-dv]').forEach(x => x.oninput = () => { const i = +x.dataset.dv, pid = lines[i].product; dl[pid] = {type: $(`[data-dt="${i}"]`).value, value: parseFloat(x.value)||0}; totals(); });
+    totals();
     $('#ol').querySelectorAll('[data-rm]').forEach(x => x.onclick = () => { lines.splice(+x.dataset.rm,1); drawLines(); }); };
   $('#op').addEventListener('change', () => { const code = $('#op').value.split(' | ')[0].trim().toLowerCase(); const p = products().find(p => p.code.toLowerCase()===code) || products().find(p=>p.name.toLowerCase().includes($('#op').value.toLowerCase())); if(p){ const ex = lines.find(l=>l.product===p.id); if(ex) ex.qty++; else lines.push({product:p.id, qty:1}); } $('#op').value=''; drawLines(); $('#op').focus(); });
-  drawLines();
+  drawLines(); if(canDisc){ $('#egv').oninput = totals; $('#egt').onchange = totals; }
   $('#cx').onclick = closeModal;
   $('#sv').onclick = async () => {
     const c = findClient(); if(!c) return status('Elegí un cliente existente');
     if(!lines.length) return status('Agregá al menos un artículo');
     const L = lines.map(l => { const p = S.products[l.product]; return {product:p.id, code:p.code, name:p.name, unit:p.unit, qty:l.qty, price:p.price}; });
-    const total = L.reduce((s,l)=>s+l.qty*l.price,0);
+    const dr = draft(); const withDisc = hasDraft(dr);
+    if(withDisc && canDisc && !dr.reason) return status('Escribí el motivo del descuento');
+    const total = draftCalc(L, withDisc ? dr : null).total;
     const sellerId = isAdmin() ? $('#os').value : (c.sellerId || me().seller);
     const data = {...(o||{}), id: o?o.id:uid(), date: o?o.date:now(), client:c.id, sellerId, customer:{...c}, issuer:{name:settings().name, address:settings().address, tax:settings().tax}, lines:L, status:'Pendiente', note:$('#on').value.trim(), total};
+    if(withDisc){ data.discountDraft = canDisc ? {...dr, by: me().id, at: now()} : dr0; } else delete data.discountDraft;
     if(!o) data.createdBy = me().id; else { data.edits = [...(o.edits||[]), {date:now(), by:me().id, lines:o.lines}]; data.modified = now(); }
     $('#sv').disabled = true;
     try { await put('orders', data.id, data); status('Pedido guardado'); closeModal(); } catch(e){ status('No se pudo guardar: '+(e.message||e.code)); $('#sv').disabled=false; }
@@ -179,13 +203,14 @@ function orderEditor(id){
 function confirmOrder(id){
   const o = S.orders[id]; const c = S.clients[o.client];
   const a = account(o.client);
-  const rows = o.lines.map(l => { const p = S.products[l.product]; return {...l, stock:p?p.stock:0, deliver:Math.max(0,Math.min(l.qty, p?p.stock:0)), dt:'percent', dv:''}; });
+  const dr = o.discountDraft; const rows = o.lines.map(l => { const p = S.products[l.product], d = dr?.lines?.[l.product]; return {...l, stock:p?p.stock:0, deliver:Math.max(0,Math.min(l.qty, p?p.stock:0)), dt:d?.type||'percent', dv:d?.value?String(d.value):''}; });
   const promos = me().owner ? OF.approved.filter(p => (p.data.descuento.clientes||[]).includes(o.client)) : []; let usedPromo = null;
   const blockers = [];
   if(a.blocked) blockers.push(`Cliente bloqueado: tiene ${a.unpaid.length} remitos confirmados sin saldar.`);
   if(!c?.sellerId && !o.sellerId) blockers.push('El cliente no tiene vendedor habitual asignado.');
   openModal(`<h3>Confirmar pedido · ${esc(o.customer?.name)}</h3>
    ${blockers.map(x=>`<div class="warn r">${esc(x)}</div>`).join('')}
+   ${hasDraft(o.discountDraft)?`<div class="warn">Descuento previsto al cargar el pedido (${esc(o.discountDraft.by||'')}). Ya está completado abajo: revisalo antes de confirmar.</div>`:''}
    <p class="mut">Ajustá lo que se entrega. Lo que falta queda como faltante sin cargo. Descuento por línea: % o monto total de la línea.</p>
    <div class="scroll"><table><thead><tr><th>Artículo</th><th class="n">Pedido</th><th class="n">Stock</th><th class="n">Entrega</th><th>Descuento</th><th class="n">Subtotal</th></tr></thead><tbody id="cr"></tbody></table></div>
    <div class="grid" style="margin-top:12px"><label>Descuento general<span class="row"><select id="gt" style="width:auto"><option value="percent">%</option><option value="fixed">$</option></select><input id="gv" type="number" min="0" step="any" style="flex:1"></span></label><label>Motivo del descuento<input id="gr" placeholder="Obligatorio si hay descuento"></label></div>
@@ -201,6 +226,7 @@ function confirmOrder(id){
     $('#cr').querySelectorAll('[data-t]').forEach(x=>x.onchange=()=>{rows[+x.dataset.t].dt=x.value; tot();});
     $('#cr').querySelectorAll('[data-v]').forEach(x=>x.oninput=()=>{rows[+x.dataset.v].dv=x.value; tot();}); tot(); };
   const tot = () => { const k = calc(); rows.forEach((r,i)=>{ const e = k.out.find(x=>x.r===r); const cell=$(`[data-s="${i}"]`); if(cell) cell.textContent = money(e?e.st-e.amt:0); }); $('#ct').textContent = 'Total remito ' + money(k.total) + (k.ld+k.gd?` (desc. ${money(k.ld+k.gd)})`:'') + (k.capped?' · Ojo: un descuento supera el importe y se limitó al máximo':''); };
+  if(hasDraft(dr)){ if(dr.general?.value>0){ $('#gt').value = dr.general.type; $('#gv').value = dr.general.value; } $('#gr').value = dr.reason||''; }
   $('#gv').oninput = tot; $('#gt').onchange = tot; draw();
   document.querySelectorAll('#mbox [data-promo]').forEach(btn => btn.onclick = () => { const p = promos.find(x=>x.id===btn.dataset.promo), d = p.data.descuento;
     if(d.tipo==='total'){ $('#gt').value = 'percent'; $('#gv').value = d.valor; }
