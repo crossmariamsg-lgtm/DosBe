@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dos-Be gestión</title>
+<meta name="claude:search" content="App de gestión comercial para una distribuidora: stock por artículo, clientes, pedidos, remitos, cuenta corriente, cobros y comisiones semanales de vendedores. Pantallas en naranja, negro y blanco con pestañas, tablas y formularios. Funciona como un sistema de gestión o ERP liviano para un mayorista.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f0f0f);--ink:light-dark(#111111,#f2f2f2);--mut:light-dark(#666,#a5a5a5);--ln:light-dark(#e6e6e6,#2a2a2a);--soft:light-dark(#fff4ec,#26180e);--or:#f26a10;--ord:light-dark(#c4520a,#ff8a3d);--red:light-dark(#c62828,#ff6b6b);--grn:light-dark(#1b7a3d,#5fd38d);--card:light-dark(#fafafa,#171717)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{font-size:16px;padding:10px 12px;border:1px solid var(--ln);border-radius:8px;background:var(--bg);width:100%}
+input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--or);outline-offset:1px}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--ln);background:var(--bg);cursor:pointer;font-weight:600}
+button.p{background:var(--or);border-color:var(--or);color:#fff}button.d{color:var(--red);border-color:var(--red)}button.s{min-height:36px;padding:0 10px;font-size:14px}
+button:disabled{opacity:.45;cursor:not-allowed}
+table{width:100%;border-collapse:collapse;font-size:15px}th{text-align:start;font-size:13px;color:var(--mut);font-weight:600;padding:8px;border-bottom:2px solid var(--ln)}td{padding:8px;border-bottom:1px solid var(--ln);vertical-align:top}
+td.n,th.n{text-align:end;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+.tag{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--ln)}
+.tag.or{background:var(--or);color:#fff}.tag.red{background:var(--red);color:#fff}.tag.grn{background:var(--grn);color:#fff}
+.mut{color:var(--mut)}.red{color:var(--red)}.grn{color:var(--grn)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+label{display:grid;gap:4px;font-size:14px;color:var(--mut);font-weight:600}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--ln)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut);font-size:13px}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<style>
+header{background:#111;color:#fff;padding:12px 16px 0}
+.top{max-width:1240px;margin:0 auto;display:flex;gap:12px;align-items:center;justify-content:space-between}
+.logo{font-weight:800;font-size:26px;letter-spacing:-.5px}.logo b{color:var(--or)}
+#who{width:auto;background:#222;color:#fff;border-color:#333;min-height:40px;padding:6px 10px}
+nav{max-width:1240px;margin:10px auto 0;display:flex;gap:2px;overflow-x:auto}
+nav a{flex:none;color:#ccc;text-decoration:none;padding:10px 14px;font-weight:600;border-bottom:3px solid transparent}
+nav a.on{color:#fff;border-color:var(--or)}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 80px}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.05;margin:0 0 16px;letter-spacing:-.5px}
+h2{font-size:20px;margin:28px 0 10px}
+.kpis{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));margin-bottom:8px}
+.kpi{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:14px}
+.kpi b{display:block;font-size:28px;line-height:1.1;font-variant-numeric:tabular-nums}.kpi span{font-size:14px;color:var(--mut)}
+.kpi.hi{background:var(--or);border-color:var(--or);color:#fff}.kpi.hi span{color:#fff}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}.bar input,.bar select{width:auto;flex:1 1 180px}
+#status{position:fixed;inset-inline:0;bottom:0;background:#111;color:#fff;font-size:14px;padding:10px 16px;text-align:center;display:none;z-index:30}
+#modal{position:fixed;inset:0;background:rgb(0 0 0/.55);display:none;z-index:20;overflow:auto;padding:16px}
+#modal .box{background:var(--bg);max-width:860px;margin:2vh auto;border-radius:14px;padding:20px;border-top:6px solid var(--or)}
+#modal h3{margin:0 0 14px;font-size:22px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:16px}
+.warn{background:var(--soft);border-inline-start:4px solid var(--or);padding:10px 12px;border-radius:6px;margin:10px 0;font-size:15px}
+.warn.r{border-color:var(--red)}
+.empty{padding:30px;text-align:center;color:var(--mut)}
+.note{font-size:13px;color:var(--mut);margin-top:24px}
+</style>
+<header>
+<div class="top"><div class="logo">Dos<b>-</b>Be</div>
+<div id="who" class="row" style="color:#ccc;font-size:14px"></div></div>
+<nav id="nav" style="display:none"><a href="#resumen">Resumen</a><a href="#pedidos">Pedidos</a><a href="#stock">Stock</a><a href="#clientes">Clientes</a><a href="#cuentas">Cuenta corriente</a><a href="#comisiones">Comisiones</a><a href="#ajustes">Ajustes</a><a href="#usuarios">Usuarios</a></nav>
+</header>
+<main id="main"><p class="mut">Conectando…</p></main>
+<div id="modal" role="dialog" aria-modal="true"><div class="box" id="mbox"></div></div>
+<div id="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="db.js"></script>
+<script src="logo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
