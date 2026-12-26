@@ -1,6 +1,6 @@
 {
 // ===== Estado y utilidades =====
-const APP_VERSION = '202612201202';
+const APP_VERSION = '202612260955';
 const COLS = ['products','clients','orders','entries','payments','adjustments','commissionPayments','meta'];
 const S = {}; COLS.forEach(c => S[c] = {}); let SUMMARY = {};
 const loaded = new Set();
@@ -788,7 +788,7 @@ async function reloadProducts(){ const rows = await DB.loadAll('products'); S.pr
 
 function showLogin(msg){
   PROFILE = null; $('#nav').style.display = 'none'; $('#who').innerHTML = '';
-  $('#main').innerHTML = `<section style="max-width:420px;margin:6vh auto"><h1>Ingresar</h1>
+  $('#main').innerHTML = `<section style="max-width:420px;margin:6vh auto"><img src="${window.DOSBE_LOGO}" alt="Dos-Be · Luro y Suárez, Mar del Plata" width="150" height="150" style="display:block;margin:0 auto 18px"><h1>Ingresar</h1>
    <form id="lg"><label>Usuario<input id="lu" autocomplete="username" autocapitalize="none" required></label>
    <label style="margin-top:12px">Contraseña<input id="lp" type="password" autocomplete="current-password" required></label>
    <div class="acts" style="justify-content:stretch"><button class="p" style="width:100%" id="lb">Entrar</button></div></form>
